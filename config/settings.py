@@ -1,6 +1,7 @@
 """Environment-driven Django settings for the warehouse API."""
 
 import os
+from datetime import timedelta
 from pathlib import Path
 
 import dj_database_url
@@ -149,4 +150,10 @@ REST_FRAMEWORK = {
             else []
         ),
     ],
+    "EXCEPTION_HANDLER": "warehouse.exceptions.api_exception_handler",
+}
+
+SIMPLE_JWT = {
+    "ACCESS_TOKEN_LIFETIME": timedelta(hours=8),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
 }
