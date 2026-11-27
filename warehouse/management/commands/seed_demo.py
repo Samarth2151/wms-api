@@ -177,7 +177,7 @@ class Command(BaseCommand):
         codes = [sample[0] for sample in SAMPLE_PALLETS]
         locations = {
             location.code: location
-            for location in StorageLocation.objects.select_for_update().filter(
+            for location in StorageLocation.objects.select_for_update(of=("self",)).filter(
                 code__in=codes,
                 location_type=StorageLocation.LocationType.STORAGE,
                 pallet__isnull=True,
