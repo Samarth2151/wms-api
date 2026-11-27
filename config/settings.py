@@ -127,6 +127,7 @@ USE_TZ = True
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+AUTH_USER_MODEL = "warehouse.User"
 
 CORS_ALLOWED_ORIGINS = _csv_setting(
     "CORS_ALLOWED_ORIGINS",
