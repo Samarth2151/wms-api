@@ -9,11 +9,12 @@ from rest_framework.response import Response
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def health_check(_request):
-    """Return a small unauthenticated readiness response."""
-    return Response({"status": "ok"})
+    """Return an unauthenticated service readiness response."""
+    return Response({"status": "ok", "service": "wms-api"})
 
 
 urlpatterns = [
+    path("", health_check, name="root"),
     path("health/", health_check, name="health"),
     path("api/", include("warehouse.urls")),
 ]

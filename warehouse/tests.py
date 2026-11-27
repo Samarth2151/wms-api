@@ -25,6 +25,16 @@ DEMO_ENV = {
 }
 
 
+class ServiceReadinessTests(APITestCase):
+    def test_root_and_health_endpoints_are_public(self):
+        expected_payload = {"status": "ok", "service": "wms-api"}
+        for path in ("/", "/health/"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertEqual(response.data, expected_payload)
+
+
 class AuthenticationAndUserManagementTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(
