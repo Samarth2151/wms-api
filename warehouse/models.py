@@ -18,6 +18,7 @@ class User(AbstractUser):
         TECHNICIAN = "TECHNICIAN", "Technician"
 
     role = models.CharField(max_length=20, choices=Role.choices, default=Role.AUDITOR)
+    is_demo = models.BooleanField(default=False, editable=False)
 
     class Meta:
         constraints = [

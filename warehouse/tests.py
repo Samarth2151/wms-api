@@ -1,11 +1,28 @@
 """Focused API tests for authentication and strict administrator access."""
 
+import os
+from datetime import timedelta, timezone as datetime_timezone
+from io import StringIO
+from unittest.mock import patch
+
+from django.core.management import call_command, CommandError
+from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import OccupancyHistory, Shuttle, User
+from .models import OccupancyHistory, Pallet, Shuttle, StorageLocation, User
+
+
+DEMO_ENV = {
+    "EVAL_ADMIN_USERNAME": "demo_admin",
+    "EVAL_ADMIN_PASSWORD": "test-only-admin-password",
+    "EVAL_AUDITOR_USERNAME": "demo_auditor",
+    "EVAL_AUDITOR_PASSWORD": "test-only-auditor-password",
+    "EVAL_TECHNICIAN_USERNAME": "demo_technician",
+    "EVAL_TECHNICIAN_PASSWORD": "test-only-technician-password",
+}
 
 
 class AuthenticationAndUserManagementTests(APITestCase):
@@ -442,3 +459,151 @@ class AuthenticationAndUserManagementTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(response.data["error"]["code"], "not_found")
         self.assertIn("No shuttle", response.data["error"]["message"])
+
+
+class DemoSeedCommandTests(TestCase):
+    def run_seed_demo(self):
+        with patch.dict(os.environ, DEMO_ENV):
+            call_command("seed_demo", stdout=StringIO())
+
+    def test_seed_demo_creates_reproducible_idempotent_demo_data(self):
+        # The data migration creates the floor for normal deployments. Remove
+        # it in this isolated test database to verify the command can create it.
+        StorageLocation.objects.all().delete()
+
+        self.run_seed_demo()
+        self.run_seed_demo()
+
+        self.assertEqual(StorageLocation.objects.count(), 25)
+        self.assertEqual(
+            StorageLocation.objects.filter(
+                location_type=StorageLocation.LocationType.STORAGE
+            ).count(),
+            24,
+        )
+        self.assertEqual(
+            StorageLocation.objects.get(code="A1").location_type,
+            StorageLocation.LocationType.TRANSFER,
+        )
+
+        demo_users = User.objects.filter(is_demo=True)
+        self.assertEqual(demo_users.count(), 3)
+        for username, role, password in (
+            ("demo_admin", User.Role.ADMIN, DEMO_ENV["EVAL_ADMIN_PASSWORD"]),
+            ("demo_auditor", User.Role.AUDITOR, DEMO_ENV["EVAL_AUDITOR_PASSWORD"]),
+            (
+                "demo_technician",
+                User.Role.TECHNICIAN,
+                DEMO_ENV["EVAL_TECHNICIAN_PASSWORD"],
+            ),
+        ):
+            user = User.objects.get(username=username)
+            self.assertEqual(user.role, role)
+            self.assertTrue(user.is_active)
+            self.assertEqual(user.is_staff, role == User.Role.ADMIN)
+            self.assertTrue(user.check_password(password))
+
+        self.assertEqual(Shuttle.objects.count(), 1)
+        shuttle = Shuttle.objects.get(identifier="SHUTTLE-01")
+        self.assertEqual(shuttle.status, Shuttle.ShuttleStatus.IDLE)
+        self.assertEqual(shuttle.battery_percentage, 87)
+
+        self.assertEqual(Pallet.objects.count(), 5)
+        self.assertEqual(
+            Pallet.objects.filter(loaded_by__username="demo_admin").count(),
+            5,
+        )
+        self.assertEqual(
+            Pallet.objects.values("pallet_number").distinct().count(),
+            5,
+        )
+        self.assertEqual(Pallet.objects.values("barcode").distinct().count(), 5)
+
+        today = timezone.now().astimezone(datetime_timezone.utc).date()
+        self.assertEqual(OccupancyHistory.objects.count(), 7)
+        today_snapshot = OccupancyHistory.objects.get(date=today)
+        self.assertEqual(today_snapshot.occupied_count, 5)
+        self.assertEqual(today_snapshot.free_count, 19)
+        expected_history = {
+            today - timedelta(days=days_ago): occupied
+            for days_ago, occupied in zip(
+                range(6, 0, -1), (8, 11, 10, 14, 12, 9), strict=True
+            )
+        }
+        self.assertEqual(
+            dict(
+                OccupancyHistory.objects.filter(date__lt=today).values_list(
+                    "date", "occupied_count"
+                )
+            ),
+            expected_history,
+        )
+
+    def test_seed_demo_preserves_non_demo_user_and_pallet_on_repeat(self):
+        self.run_seed_demo()
+        non_demo_user = User.objects.create_user(
+            username="warehouse_operator",
+            password="non-demo-password-123",
+            role=User.Role.TECHNICIAN,
+        )
+        non_demo_pallet = Pallet.objects.create(
+            location=StorageLocation.objects.get(code="C5"),
+            pallet_number="CUSTOMER-PALLET-01",
+            barcode="CUSTOMER-BC-01",
+            item_name="Customer-owned stock",
+            quantity=7,
+            loaded_by=non_demo_user,
+        )
+
+        self.run_seed_demo()
+
+        non_demo_user.refresh_from_db()
+        non_demo_pallet.refresh_from_db()
+        self.assertFalse(non_demo_user.is_demo)
+        self.assertEqual(non_demo_user.role, User.Role.TECHNICIAN)
+        self.assertTrue(non_demo_user.check_password("non-demo-password-123"))
+        self.assertEqual(non_demo_pallet.item_name, "Customer-owned stock")
+        self.assertEqual(non_demo_pallet.location.code, "C5")
+        self.assertEqual(User.objects.filter(is_demo=True).count(), 3)
+        self.assertEqual(User.objects.count(), 4)
+        self.assertEqual(Pallet.objects.count(), 6)
+        self.assertEqual(
+            Pallet.objects.filter(pallet_number__startswith="DEMO-").count(),
+            5,
+        )
+        self.assertEqual(StorageLocation.objects.count(), 25)
+        self.assertEqual(Shuttle.objects.count(), 1)
+        self.assertEqual(OccupancyHistory.objects.count(), 7)
+
+    def test_seed_demo_refuses_to_overwrite_a_non_demo_username_collision(self):
+        existing_user = User.objects.create_user(
+            username=DEMO_ENV["EVAL_ADMIN_USERNAME"],
+            password="keep-this-account-password",
+            role=User.Role.TECHNICIAN,
+        )
+
+        with patch.dict(os.environ, DEMO_ENV):
+            with self.assertRaisesMessage(CommandError, "belongs to a non-demo user"):
+                call_command("seed_demo", stdout=StringIO())
+
+        existing_user.refresh_from_db()
+        self.assertFalse(existing_user.is_demo)
+        self.assertEqual(existing_user.role, User.Role.TECHNICIAN)
+        self.assertTrue(existing_user.check_password("keep-this-account-password"))
+        self.assertEqual(User.objects.count(), 1)
+        self.assertEqual(Shuttle.objects.count(), 0)
+
+    def test_seed_demo_requires_password_environment_variables(self):
+        missing_passwords = {
+            name: ""
+            for name in (
+                "EVAL_ADMIN_PASSWORD",
+                "EVAL_AUDITOR_PASSWORD",
+                "EVAL_TECHNICIAN_PASSWORD",
+            )
+        }
+        with patch.dict(os.environ, {**DEMO_ENV, **missing_passwords}):
+            with self.assertRaisesMessage(CommandError, "Set the EVAL_* environment variables"):
+                call_command("seed_demo", stdout=StringIO())
+
+        self.assertEqual(User.objects.count(), 0)
