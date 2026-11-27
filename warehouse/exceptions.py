@@ -11,6 +11,16 @@ ERROR_CODES = {
 }
 
 
+def api_error_payload(
+    *, code: str, message: str, fields: dict[str, list[str]] | None = None
+) -> dict:
+    """Build the same JSON envelope for both DRF and domain errors."""
+    error = {"code": code, "message": message}
+    if fields:
+        error["fields"] = fields
+    return {"error": error}
+
+
 def _to_plain_data(value):
     """Convert DRF ErrorDetail objects into ordinary JSON-safe values."""
     if isinstance(value, dict):
@@ -29,18 +39,19 @@ def api_exception_handler(exc, context):
         return None
 
     original_data = _to_plain_data(response.data)
-    error = {
-        "code": ERROR_CODES.get(response.status_code, "api_error"),
-        "message": "Request failed.",
-    }
-
     if isinstance(original_data, dict) and "detail" in original_data:
-        error["message"] = original_data["detail"]
+        message = original_data["detail"]
+        fields = None
     elif response.status_code == 400:
-        error["message"] = "Request validation failed."
-        error["fields"] = original_data
+        message = "Request validation failed."
+        fields = original_data
     else:
-        error["message"] = original_data
+        message = original_data
+        fields = None
 
-    response.data = {"error": error}
+    response.data = api_error_payload(
+        code=ERROR_CODES.get(response.status_code, "api_error"),
+        message=message,
+        fields=fields,
+    )
     return response
